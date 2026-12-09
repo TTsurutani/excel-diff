@@ -1,19 +1,19 @@
 @echo off
-chcp 65001 > nul
+rem Keep this file ASCII only: Japanese text makes cmd.exe misread lines (Issue #34)
 echo ====================================
-echo excel-diff セットアップ
+echo excel-diff setup
 echo ====================================
 
-:: uv が pyproject.toml と uv.lock から .venv を作る（Python のバージョンも uv が選ぶ）
-echo [1/2] 仮想環境と依存ライブラリ...
+rem uv creates .venv from pyproject.toml and uv.lock (uv also picks the Python version)
+echo [1/2] Creating virtual environment and installing dependencies...
 uv sync
 if errorlevel 1 exit /b 1
 
-:: テストデータ生成
-echo [2/2] テストデータを生成中...
+rem Generate test data
+echo [2/2] Generating test data...
 uv run python tests/make_fixtures.py
 
 echo.
-echo セットアップ完了。
-echo 実行例: uv run python -m excel_diff tests/fixtures/basic_old.xlsx tests/fixtures/basic_new.xlsx --open
-echo テスト: uv run python tests/test_diff.py
+echo Setup complete.
+echo Example: uv run python -m excel_diff tests/fixtures/basic_old.xlsx tests/fixtures/basic_new.xlsx --open
+echo Tests:   uv run python tests/test_diff.py

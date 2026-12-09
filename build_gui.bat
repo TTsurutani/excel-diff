@@ -1,40 +1,40 @@
 @echo off
-chcp 65001 > nul
+rem Keep this file ASCII only: Japanese text makes cmd.exe misread lines (Issue #34)
 echo ====================================
-echo excel-diff-gui EXEビルド
+echo excel-diff-gui EXE build
 echo ====================================
 
 if not exist ".venv" (
-    echo エラー: 仮想環境が見つかりません。先に setup.bat を実行してください。
+    echo Error: virtual environment not found. Run setup.bat first.
     exit /b 1
 )
 
-echo 実行中の excel-diff-gui.exe を確認中...
+echo Checking for a running excel-diff-gui.exe...
 taskkill /f /im excel-diff-gui.exe > nul 2>&1
 if errorlevel 1 (
-    echo  → 起動していません。そのまま続行します。
+    echo  - Not running. Continuing.
 ) else (
-    echo  → 強制終了しました。
+    echo  - Stopped it.
 )
 echo.
 
-echo ビルド中...
+echo Building...
 uv run pyinstaller --noconfirm excel-diff-gui.spec
 
 echo.
 if exist "dist\excel-diff-gui.exe" (
     echo ====================================
-    echo ビルド成功: dist\excel-diff-gui.exe
+    echo Build succeeded: dist\excel-diff-gui.exe
     echo ====================================
     echo.
-    echo 配布方法:
-    echo   dist\excel-diff-gui.exe を単体で配布できます。
-    echo   Python のインストール不要。
+    echo Distribution:
+    echo   dist\excel-diff-gui.exe can be distributed on its own.
+    echo   No Python installation is needed.
     echo.
-    echo 自動生成されるファイル（EXE と同じフォルダ）:
-    echo   gui_settings.json  ... ウィンドウ設定・各タブの入力値
-    echo   patterns.json      ... パターン管理タブで作成したパターン定義
+    echo Files created next to the EXE:
+    echo   gui_settings.json  ... window settings and input values of each tab
+    echo   patterns.json      ... pattern definitions made in the pattern tab
 ) else (
-    echo ビルド失敗
+    echo Build failed
     exit /b 1
 )
