@@ -32,14 +32,19 @@ from __future__ import annotations
 
 import argparse
 import os
-import re
 import sys
 import tomllib
 import webbrowser
 from pathlib import Path
 from typing import Optional
 
-from excel_diff.utils import generate_output_dir
+from excel_diff.folder_compare import (
+    collect_pairs_exact, compare_pairs, diff_stats, write_outputs,
+)
+from excel_diff.utils import (
+    generate_output_dir, normalize_excel_summary, resolve_excel_summary_path,
+    save_workbook_or_raise,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -175,188 +180,9 @@ def _default_excel_summary_path(new_file: str) -> str:
     return str(parent / f"{stem}_diff.xlsx")
 
 
-def _default_dir_summary_path(out_dir: str) -> str:
-    """フォルダ比較の集約Excel既定パス。
-
-    <out_dir>/★<タイムスタンプ>_<out_dirのフォルダ名>.xlsx"""
-    from datetime import datetime
-    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-    return os.path.join(out_dir, f"★{ts}_{Path(out_dir).name}.xlsx")
-
-
-def normalize_excel_summary(v) -> Optional[str]:
-    """集約Excel指定値（CLI引数・プロファイルTOML・GUIスナップショット共通）を正規化する。
-
-    None: 出力しない（未指定 / false）。"": 既定パスに出力（true / 空文字）。
-    それ以外: 明示パス。CLI と GUI は必ずこの関数を通して解釈すること。
-    """
-    if v is None or v is False:
-        return None
-    if v is True:
-        return ""
-    return str(v).strip()
-
-
-def resolve_excel_summary_path(v, default_path: str) -> Optional[str]:
-    """集約Excelの保存先を返す（出力しない場合は None）。"""
-    s = normalize_excel_summary(v)
-    if s is None:
-        return None
-    return s or default_path
-
-
 def _excel_summary_requested(args: argparse.Namespace) -> Optional[str]:
     """--excel-summary の指定状態を正規化して返す（normalize_excel_summary 参照）。"""
     return normalize_excel_summary(getattr(args, "excel_summary", None))
-
-
-def _close_workbook_if_open_in_excel(path: str) -> bool:
-    """起動中のExcelで path を開いているブックがあれば、保存せずに閉じる。
-
-    閉じられた場合 True、Excelが起動していない・対象ブックが見つからない・
-    pywin32が使えない等の場合は False を返す（呼び出し元は False ならフォール
-    バックの通常エラーにする）。
-    """
-    try:
-        import pythoncom
-        import win32com.client
-    except ImportError:
-        return False
-
-    target = os.path.abspath(path)
-    pythoncom.CoInitialize()
-    try:
-        try:
-            excel = win32com.client.GetActiveObject("Excel.Application")
-        except Exception:
-            return False  # Excelが起動していない
-
-        closed = False
-        for wb_open in list(excel.Workbooks):
-            try:
-                if os.path.abspath(wb_open.FullName) == target:
-                    wb_open.Close(SaveChanges=False)
-                    closed = True
-            except Exception:
-                continue
-        return closed
-    finally:
-        pythoncom.CoUninitialize()
-
-
-_T_ELEM_RE = re.compile(rb"<t>([^<]*)</t>")
-_WS_BYTES = (b" ", b"\t", b"\n")
-
-
-def _add_xml_space_preserve(data: bytes) -> bytes:
-    """`<t>...</t>` の内容が空白文字（半角空白・タブ・LF）で始まる/終わる場合に
-    `xml:space="preserve"` 属性を付与する。
-
-    openpyxl（3.1.5で確認）は、プレーンセル・リッチテキストのrunどちらでも、
-    `<t>` 要素の内容が空白のみ（例: 差分が改行1文字だけの場合の変更run）や
-    前後が空白の場合でも `xml:space="preserve"` を付与しない既知の制限がある。
-    OOXMLの仕様上これが無いと空白を保持できない/文字列プロパティとして
-    不正と判定され、Excel起動時に「修復されたレコード」警告の原因になる。
-    """
-    def repl(m: "re.Match[bytes]") -> bytes:
-        content = m.group(1)
-        if content and (content[:1] in _WS_BYTES or content[-1:] in _WS_BYTES):
-            return b'<t xml:space="preserve">' + content + b"</t>"
-        return m.group(0)
-
-    return _T_ELEM_RE.sub(repl, data)
-
-
-def _fix_crlf_in_saved_xlsx(path: str) -> None:
-    """保存済みxlsx内のXMLパートに対し、openpyxlの既知の書き込み上の問題を
-    後処理で修正する（Excel起動時の「修復されたレコード」警告の回避）。
-
-    1. セル文字列中の \\r\\n / \\r を \\n に正規化する。openpyxl（3.1.5で確認）は、
-       セル値に含まれる \\n を保存時のXMLシリアライズで \\r\\n として書き出して
-       しまう既知の挙動がある。OOXMLのST_Xstring往復仕様上、生の \\r はXML
-       パーサーが暗黙的に \\n へ正規化してしまうため本来 &#13; でエスケープ
-       すべきところであり、これも上記警告の原因になる。
-       本関数はこちら側の入力を既に \\n へ正規化済み（xlsx_diff_renderer._strip_ctrl等）
-       という前提のもと、保存後のXMLに残る \\r をopenpyxl側の副作用とみなして
-       一括で取り除く（構造上の空白に対して行っても実害はない）。
-    2. `<t>` 要素が空白のみ/前後が空白の場合、`xml:space="preserve"` を付与する
-       （`_add_xml_space_preserve()`、上記と同根の別の既知の制限）。
-    """
-    import io
-    import zipfile
-
-    with zipfile.ZipFile(path, "r") as zin:
-        infos = zin.infolist()
-        contents = {info.filename: zin.read(info.filename) for info in infos}
-
-    changed = False
-    for name, data in contents.items():
-        if not name.endswith(".xml"):
-            continue
-        new_data = data
-        if b"\r" in new_data:
-            new_data = new_data.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
-        new_data = _add_xml_space_preserve(new_data)
-        if new_data != data:
-            contents[name] = new_data
-            changed = True
-
-    if not changed:
-        return
-
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zout:
-        for info in infos:
-            zout.writestr(info, contents[info.filename])
-
-    with open(path, "wb") as f:
-        f.write(buf.getvalue())
-
-
-def _save_workbook_or_raise(wb, path: str, label: str) -> None:
-    """Workbook を保存する。保存先が別プロセスで開かれていて PermissionError に
-    なった場合、起動中のExcelで開かれているブックであれば自動的に閉じて
-    （保存確認なしで破棄）1回だけ保存を再試行する。それでも失敗する場合や
-    Excel以外のプロセスが握っている場合は、分かりやすいメッセージに変換して
-    PermissionErrorを再送出する。
-
-    保存成功時は _fix_crlf_in_saved_xlsx() でopenpyxlの \\r\\n 書き込みの
-    副作用を後処理で修正する。
-
-    CLI側の呼び出し元はこれを捕捉して エラー: 表示 + sys.exit(1) する。GUI側の呼び出し元
-    （ワーカースレッド経由）は捕捉せずそのまま伝播させれば、Worker._loop() が
-    ("err", exc) としてキューに積み、各タブの _poll()/_poll_compare() が
-    str(exc)（＝このメッセージ）をログに表示する。
-    """
-    try:
-        wb.save(path)
-        _fix_crlf_in_saved_xlsx(path)
-        return
-    except PermissionError as e:
-        first_error = e
-
-    if _close_workbook_if_open_in_excel(path):
-        print(f"（{label}が既にExcelで開かれていたため閉じて保存し直します: {path}）")
-        try:
-            wb.save(path)
-            _fix_crlf_in_saved_xlsx(path)
-            return
-        except PermissionError as e:
-            first_error = e
-
-    raise PermissionError(
-        f"{label}を保存できません。別のプロセス（Excel等）で開いている"
-        f"可能性があります。閉じてから再実行してください: {path}"
-    ) from first_error
-
-
-def _diff_stats(file_diff) -> tuple[int, int, int]:
-    """(削除行数, 追加行数, 変更行数) を返す。"""
-    from .diff_engine import RowTag
-    delete = sum(1 for sd in file_diff.sheet_diffs for rd in sd.row_diffs if rd.tag == RowTag.DELETE)
-    insert = sum(1 for sd in file_diff.sheet_diffs for rd in sd.row_diffs if rd.tag == RowTag.INSERT)
-    modify = sum(1 for sd in file_diff.sheet_diffs for rd in sd.row_diffs if rd.tag == RowTag.MODIFY)
-    return delete, insert, modify
 
 
 def _stats_line(delete: int, insert: int, modify: int) -> str:
@@ -365,205 +191,6 @@ def _stats_line(delete: int, insert: int, modify: int) -> str:
     if insert: parts.append(f"追加 {insert}行")
     if modify: parts.append(f"変更 {modify}行")
     return "、".join(parts) if parts else "行変更なし"
-
-
-def _write_index_xlsx(
-    results: list,
-    unmatched: list,
-    old_dir: str,
-    new_dir: str,
-    out_path: str,
-) -> None:
-    """フォルダ比較のインデックスを ★index.xlsx として書き出す。"""
-    from datetime import datetime
-    from openpyxl import Workbook
-    from openpyxl.styles import Font, PatternFill, Alignment, Side, Border
-    from openpyxl.utils import get_column_letter
-
-    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-
-    no_diff = [(pair, fd, op) for pair, fd, op in results if not fd.has_differences]
-    has_diff = [(pair, fd, op) for pair, fd, op in results if fd.has_differences]
-    old_label = Path(old_dir).name or old_dir
-    new_label = Path(new_dir).name or new_dir
-
-    wb = Workbook()
-    ws = wb.active
-    ws.title = "比較結果"
-
-    # ---- スタイル定数 ----
-    HEADER_FILL  = PatternFill("solid", fgColor="1F3864")
-    HEADER_FONT  = Font(color="FFFFFF", bold=True, size=11)
-    TITLE_FONT   = Font(bold=True, size=13)
-    META_FONT    = Font(size=10, color="57606A")
-    CARD_DIFF    = PatternFill("solid", fgColor="FFEEF0")
-    CARD_NODIFF  = PatternFill("solid", fgColor="E6FFED")
-    CARD_TOTAL   = PatternFill("solid", fgColor="F6F8FA")
-    NUM_DIFF_DEL = Font(color="CF222E", bold=True)
-    NUM_DIFF_INS = Font(color="1A7F37", bold=True)
-    NUM_DIFF_MOD = Font(color="9A6700", bold=True)
-    NUM_DIFF_TOT = Font(bold=True)
-    NODIFF_FONT  = Font(color="8B949E")
-    LINK_FONT    = Font(color="0000CD", underline="single")
-    UNMATCH_FONT = Font(color="57606A", size=11)
-    CENTER = Alignment(horizontal="center", vertical="center")
-    RIGHT  = Alignment(horizontal="right",  vertical="center")
-    LEFT   = Alignment(horizontal="left",   vertical="center")
-    thin   = Side(style="thin", color="D0D7DE")
-    BORDER = Border(left=thin, right=thin, top=thin, bottom=thin)
-
-    def set_border(cell):
-        cell.border = BORDER
-
-    # ---- タイトル行 ----
-    ws.merge_cells("A1:H1")
-    c = ws["A1"]
-    c.value = "excel-diff 比較結果インデックス"
-    c.font  = TITLE_FONT
-    c.alignment = LEFT
-    ws.row_dimensions[1].height = 22
-
-    ws["A2"].value = f"旧: {old_dir}"
-    ws["A2"].font  = META_FONT
-    ws.merge_cells("A2:H2")
-    ws["A3"].value = f"新: {new_dir}"
-    ws["A3"].font  = META_FONT
-    ws.merge_cells("A3:H3")
-    ws["A4"].value = f"生成: {now}"
-    ws["A4"].font  = META_FONT
-    ws.merge_cells("A4:H4")
-
-    # ---- サマリカード（行6-8, 列A-H を3列に分割） ----
-    ws.row_dimensions[5].height = 8  # spacer
-    card_data = [
-        ("差分あり", len(has_diff), CARD_DIFF,  Font(color="CF222E", bold=True, size=18)),
-        ("差分なし", len(no_diff),  CARD_NODIFF, Font(color="1A7F37", bold=True, size=18)),
-        ("合計",     len(results),  CARD_TOTAL,  Font(bold=True, size=18)),
-    ]
-    col_map = [(1, 3), (4, 6), (7, 8)]  # (開始列, 終了列) ※1始まり
-    for (label, count, fill, num_font), (cs, ce) in zip(card_data, col_map):
-        cs_letter = get_column_letter(cs)
-        ce_letter = get_column_letter(ce)
-        top_ref    = f"{cs_letter}6:{ce_letter}6"
-        bottom_ref = f"{cs_letter}7:{ce_letter}7"
-        ws.merge_cells(top_ref)
-        ws.merge_cells(bottom_ref)
-        num_cell = ws[f"{cs_letter}6"]
-        lbl_cell = ws[f"{cs_letter}7"]
-        num_cell.value = count
-        num_cell.font  = num_font
-        num_cell.fill  = fill
-        num_cell.alignment = CENTER
-        lbl_cell.value = label
-        lbl_cell.font  = Font(size=10)
-        lbl_cell.fill  = fill
-        lbl_cell.alignment = CENTER
-        for r in (6, 7):
-            for col in range(cs, ce + 1):
-                ws.cell(row=r, column=col).fill = fill
-    ws.row_dimensions[6].height = 28
-    ws.row_dimensions[7].height = 18
-    ws.row_dimensions[8].height = 8  # spacer
-
-    # ---- 注釈 ----
-    ws.merge_cells("A9:H9")
-    note = ws["A9"]
-    note.value = "※ 行数はファイル内の全シートを合算した値です。シート別の内訳は各差分HTMLを参照してください。"
-    note.font  = Font(size=9, color="57606A")
-
-    # ---- テーブルヘッダ ----
-    headers = ["キー", old_label, new_label, "削除", "追加", "変更", "合計", "リンク"]
-    for col_idx, hdr in enumerate(headers, 1):
-        c = ws.cell(row=10, column=col_idx, value=hdr)
-        c.font      = HEADER_FONT
-        c.fill      = HEADER_FILL
-        c.alignment = RIGHT if col_idx >= 4 else LEFT
-        set_border(c)
-    ws.row_dimensions[10].height = 18
-
-    # ---- データ行 ----
-    data_row = 11
-    for pair, file_diff, out_file in has_diff:
-        delete, insert, modify = _diff_stats(file_diff)
-        total_changes = delete + insert + modify
-        rel = Path(out_file).name
-        cells_vals = [
-            (pair.key or "",  LEFT,  None),
-            (pair.old_name,   LEFT,  None),
-            (pair.new_name,   LEFT,  None),
-            (delete,          RIGHT, NUM_DIFF_DEL),
-            (insert,          RIGHT, NUM_DIFF_INS),
-            (modify,          RIGHT, NUM_DIFF_MOD),
-            (total_changes,   RIGHT, NUM_DIFF_TOT),
-            ("開く",          CENTER, LINK_FONT),
-        ]
-        for col_idx, (val, align, fnt) in enumerate(cells_vals, 1):
-            c = ws.cell(row=data_row, column=col_idx, value=val)
-            c.alignment = align
-            if fnt:
-                c.font = fnt
-            set_border(c)
-        # ハイパーリンク
-        link_cell = ws.cell(row=data_row, column=8)
-        link_cell.hyperlink = rel
-        link_cell.font = LINK_FONT
-        ws.row_dimensions[data_row].height = 16
-        data_row += 1
-
-    for pair, file_diff, out_file in no_diff:
-        rel = Path(out_file).name
-        cells_vals = [
-            (pair.key or "",  LEFT,   NODIFF_FONT),
-            (pair.old_name,   LEFT,   NODIFF_FONT),
-            (pair.new_name,   LEFT,   NODIFF_FONT),
-            ("−",             CENTER, NODIFF_FONT),
-            ("−",             CENTER, NODIFF_FONT),
-            ("−",             CENTER, NODIFF_FONT),
-            ("−",             CENTER, NODIFF_FONT),
-            ("開く",          CENTER, LINK_FONT),
-        ]
-        for col_idx, (val, align, fnt) in enumerate(cells_vals, 1):
-            c = ws.cell(row=data_row, column=col_idx, value=val)
-            c.alignment = align
-            if fnt:
-                c.font = fnt
-            set_border(c)
-        link_cell = ws.cell(row=data_row, column=8)
-        link_cell.hyperlink = rel
-        link_cell.font = LINK_FONT
-        ws.row_dimensions[data_row].height = 16
-        data_row += 1
-
-    # ---- 比較対象外 ----
-    if unmatched:
-        data_row += 1
-        ws.merge_cells(f"A{data_row}:H{data_row}")
-        h = ws[f"A{data_row}"]
-        h.value = "比較対象外"
-        h.font  = Font(bold=True, size=11)
-        data_row += 1
-        for p in unmatched:
-            if p.old_name and not p.new_name:
-                label = f"[旧のみ] {p.old_name}"
-            elif p.new_name and not p.old_name:
-                label = f"[新のみ] {p.new_name}"
-            else:
-                continue
-            ws.merge_cells(f"A{data_row}:H{data_row}")
-            c = ws[f"A{data_row}"]
-            c.value = label
-            c.font  = UNMATCH_FONT
-            data_row += 1
-
-    # ---- 列幅 ----
-    col_widths = [15, 40, 40, 8, 8, 8, 8, 10]
-    for i, w in enumerate(col_widths, 1):
-        ws.column_dimensions[get_column_letter(i)].width = w
-
-    # ---- ウィンドウ固定（ヘッダ行） ----
-    ws.freeze_panes = "A11"
-
-    _save_workbook_or_raise(wb, out_path, "インデックス")
 
 
 def _render_index_html(
@@ -588,7 +215,7 @@ def _render_index_html(
 
     rows_html = ""
     for pair, file_diff, out_path in has_diff:
-        delete, insert, modify = _diff_stats(file_diff)
+        delete, insert, modify = diff_stats(file_diff)
         total_changes = delete + insert + modify
         rel_path = Path(out_path).name
         rows_html += (
@@ -770,29 +397,6 @@ def _build_config(args: argparse.Namespace):
         sys.exit(1)
 
     return config
-
-
-def _collect_pairs_exact(old_dir: str, new_dir: str):
-    """完全一致ベースのペアリング（--pattern 未指定時）。"""
-    from .file_pairing import FilePair
-    old_files = {
-        f for f in os.listdir(old_dir)
-        if f.lower().endswith(".xlsx") and not f.startswith("~$")
-    }
-    new_files = {
-        f for f in os.listdir(new_dir)
-        if f.lower().endswith(".xlsx") and not f.startswith("~$")
-    }
-    all_names = sorted(old_files | new_files)
-    return [
-        FilePair(
-            old_name=name if name in old_files else None,
-            new_name=name if name in new_files else None,
-            score=1.0,
-            matched_by="exact",
-        )
-        for name in all_names
-    ]
 
 
 # ---------------------------------------------------------------------------
@@ -1050,7 +654,7 @@ def _run_file_diff(args: argparse.Namespace) -> None:
             sub_key_cols=config.sub_key_cols,
         )
         try:
-            _save_workbook_or_raise(wb, summary_path, "集約Excel")
+            save_workbook_or_raise(wb, summary_path, "集約Excel")
         except PermissionError as e:
             print(f"エラー: {e}", file=sys.stderr)
             sys.exit(1)
@@ -1058,7 +662,7 @@ def _run_file_diff(args: argparse.Namespace) -> None:
 
     print()
     if file_diff.has_differences:
-        delete, insert, modify = _diff_stats(file_diff)
+        delete, insert, modify = diff_stats(file_diff)
         print(f"差分なし: 0 ファイル")
         print(f"差分あり: 1 ファイル")
         print(f"  {Path(new_path).name}  ({_stats_line(delete, insert, modify)})  → {output_path}")
@@ -1075,9 +679,6 @@ def _run_file_diff(args: argparse.Namespace) -> None:
 # ---------------------------------------------------------------------------
 
 def _run_dir_diff(args: argparse.Namespace) -> None:
-    from .reader import read_workbook, filter_sheets_by_pattern
-    from .diff_engine import diff_files
-    from .html_renderer import render
     from .file_pairing import apply_pattern
 
     old_dir, new_dir = args.dir
@@ -1115,12 +716,12 @@ def _run_dir_diff(args: argparse.Namespace) -> None:
             for p in named_pairs:
                 print(f"  {p.old_name}  →  {p.new_name}")
     else:
-        pairs = _collect_pairs_exact(old_dir, new_dir)
+        pairs = collect_pairs_exact(old_dir, new_dir)
 
-    compare_pairs = [p for p in pairs if p.old_name and p.new_name]
+    matched = [p for p in pairs if p.old_name and p.new_name]
     unmatched = [p for p in pairs if not p.old_name or not p.new_name]
 
-    if not compare_pairs:
+    if not matched:
         print("比較対象の .xlsx ファイルが見つかりませんでした。")
         return
 
@@ -1130,53 +731,15 @@ def _run_dir_diff(args: argparse.Namespace) -> None:
     else:
         out_dir = generate_output_dir(old_dir, new_dir)
 
-    os.makedirs(out_dir, exist_ok=True)
     print(f"出力先: {out_dir}/")
 
-    sheet_old_pat = getattr(args, "sheet_old", None)
-    sheet_new_pat = getattr(args, "sheet_new", None)
-
-    # 比較処理
-    results = []
-    for pair in compare_pairs:
-        old_path = os.path.join(old_dir, pair.old_name)
-        new_path = os.path.join(new_dir, pair.new_name)
-
-        try:
-            old_sheets = read_workbook(old_path, args.strikethrough, args.sheet) if os.path.isfile(old_path) else {}
-            if sheet_old_pat and old_sheets:
-                old_sheets = filter_sheets_by_pattern(old_sheets, sheet_old_pat)
-                if not old_sheets:
-                    print(f"  警告: --sheet-old '{sheet_old_pat}' にマッチするシートなし: {pair.old_name}  スキップします")
-                    continue
-        except Exception as e:
-            print(f"  警告: 旧ファイルを読み込めません（空として扱います）: {pair.old_name}  ({e})")
-            old_sheets = {}
-        try:
-            new_sheets = read_workbook(new_path, args.strikethrough, args.sheet) if os.path.isfile(new_path) else {}
-            if sheet_new_pat and new_sheets:
-                new_sheets = filter_sheets_by_pattern(new_sheets, sheet_new_pat)
-                if not new_sheets:
-                    print(f"  警告: --sheet-new '{sheet_new_pat}' にマッチするシートなし: {pair.new_name}  スキップします")
-                    continue
-        except Exception as e:
-            print(f"  警告: 新ファイルを読み込めません（空として扱います）: {pair.new_name}  ({e})")
-            new_sheets = {}
-
-        file_diff = diff_files(
-            old_sheets, new_sheets,
-            old_path, new_path,
-            include_strike=args.strikethrough,
-            config=config,
-        )
-
-        # 出力HTMLのファイル名は新ファイルのステムを使う
-        stem = Path(pair.new_name).stem
-        out_path = os.path.join(out_dir, f"{stem}_diff.html")
-        with open(out_path, "w", encoding="utf-8") as f:
-            f.write(render(file_diff))
-
-        results.append((pair, file_diff, out_path))
+    results, _ = compare_pairs(
+        matched, old_dir, new_dir, out_dir, config,
+        strikethrough=args.strikethrough,
+        sheet=args.sheet,
+        sheet_old=getattr(args, "sheet_old", None),
+        sheet_new=getattr(args, "sheet_new", None),
+    )
 
     # サマリ出力
     no_diff = [r for r in results if not r[1].has_differences]
@@ -1186,7 +749,7 @@ def _run_dir_diff(args: argparse.Namespace) -> None:
     print(f"差分なし: {len(no_diff)} ファイル")
     print(f"差分あり: {len(has_diff)} ファイル")
     for pair, file_diff, out_path in has_diff:
-        delete, insert, modify = _diff_stats(file_diff)
+        delete, insert, modify = diff_stats(file_diff)
         label = pair.new_name
         if pair.old_name != pair.new_name:
             label = f"{pair.old_name} → {pair.new_name}"
@@ -1201,38 +764,18 @@ def _run_dir_diff(args: argparse.Namespace) -> None:
             elif p.new_name and not p.old_name:
                 print(f"  [新のみ] {p.new_name}")
 
-    # インデックスHTMLを生成
-    # index_path = os.path.join(out_dir, "★index.html")
-    # with open(index_path, "w", encoding="utf-8") as f:
-    #     f.write(_render_index_html(results, unmatched, old_dir, new_dir))
-    # print(f"\nインデックス → {index_path}")
-
-    # インデックスXLSXを生成
-    index_xlsx_path = os.path.join(out_dir, "★index.xlsx")
     try:
-        _write_index_xlsx(results, unmatched, old_dir, new_dir, index_xlsx_path)
+        index_xlsx_path, summary_path = write_outputs(
+            results, unmatched, old_dir, new_dir, out_dir,
+            excel_summary=getattr(args, "excel_summary", None),
+            header_row=args.header_row,
+            sub_key_cols=config.sub_key_cols,
+        )
     except PermissionError as e:
         print(f"エラー: {e}", file=sys.stderr)
         sys.exit(1)
     print(f"インデックス → {index_xlsx_path}")
-
-    # 集約サマリXLSXを生成（--excel-summary 指定時のみ）
-    summary_path = resolve_excel_summary_path(
-        getattr(args, "excel_summary", None), _default_dir_summary_path(out_dir)
-    )
     if summary_path is not None:
-        from .xlsx_diff_renderer import render as render_xlsx
-        all_file_diffs = [fd for _, fd, _ in results]
-        wb = render_xlsx(
-            all_file_diffs,
-            header_row=args.header_row,
-            sub_key_cols=config.sub_key_cols,
-        )
-        try:
-            _save_workbook_or_raise(wb, summary_path, "集約Excel")
-        except PermissionError as e:
-            print(f"エラー: {e}", file=sys.stderr)
-            sys.exit(1)
         print(f"集約Excel → {summary_path}")
 
     if args.open:

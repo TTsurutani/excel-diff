@@ -7,7 +7,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from typing import Callable, Optional
 
-from excel_diff.utils import generate_output_dir
+from excel_diff.utils import generate_output_dir, normalize_excel_summary
 
 from . import settings as cfg
 from .widgets import FileSelectRow
@@ -273,24 +273,8 @@ class TabPatterns(tk.Frame):
 
         try:
             if method == "exact":
-                from excel_diff.file_pairing import FilePair
-                old_files = {
-                    f for f in os.listdir(old)
-                    if f.lower().endswith(".xlsx") and not f.startswith("~$")
-                }
-                new_files = {
-                    f for f in os.listdir(new)
-                    if f.lower().endswith(".xlsx") and not f.startswith("~$")
-                }
-                all_names = sorted(old_files | new_files)
-                self._pairs = [
-                    FilePair(
-                        old_name=name if name in old_files else None,
-                        new_name=name if name in new_files else None,
-                        score=1.0, matched_by="exact",
-                    )
-                    for name in all_names
-                ]
+                from excel_diff.folder_compare import collect_pairs_exact
+                self._pairs = collect_pairs_exact(old, new)
 
             elif method == "pairs":
                 pf = self._pairs_f.get().strip()
@@ -534,7 +518,6 @@ class TabPatterns(tk.Frame):
             else cfg.data("dir_diff")
         )
         self._compare_open_browser = options.get("open_browser", True)
-        from excel_diff.__main__ import normalize_excel_summary
         if (normalize_excel_summary(options.get("excel_summary")) is not None
                 and options.get("diff_mode") != "key"):
             messagebox.showerror(
@@ -552,14 +535,8 @@ class TabPatterns(tk.Frame):
         self.after(100, self._poll_compare)
 
     def _do_compare_pairs(self, matched, unmatched, old_dir, new_dir, options: dict):
-        from excel_diff.reader import read_workbook, filter_sheets_by_pattern
-        from excel_diff.diff_engine import diff_files
-        from excel_diff.html_renderer import render
+        from excel_diff.folder_compare import compare_pairs, write_outputs
         from excel_diff.matcher import DiffConfig, parse_col_spec, parse_col_list, load_config
-        from excel_diff.__main__ import (
-            _render_index_html, _write_index_xlsx, _save_workbook_or_raise,
-            resolve_excel_summary_path, _default_dir_summary_path,
-        )
 
         sheet_old_pat  = options.get("sheet_old") or None
         sheet_new_pat  = options.get("sheet_new") or None
@@ -625,56 +602,19 @@ class TabPatterns(tk.Frame):
         out_dir = output_dir_opt or generate_output_dir(
             old_dir, new_dir, base_dir=str(Path(new_dir).parent / "diff")
         )
-        Path(out_dir).mkdir(parents=True, exist_ok=True)
-
-        results = []
-        skipped = []
-        for pair in matched:
-            old_path = os.path.join(old_dir, pair.old_name)
-            new_path = os.path.join(new_dir, pair.new_name)
-            try:
-                old_sheets = read_workbook(old_path, strikethrough)
-                if sheet_old_pat:
-                    old_sheets = filter_sheets_by_pattern(old_sheets, sheet_old_pat)
-                    if not old_sheets:
-                        self._log(f"  ⚠ スキップ ({pair.old_name}): 旧シートパターン '{sheet_old_pat}' にマッチなし")
-                        skipped.append(pair.old_name)
-                        continue
-                new_sheets = read_workbook(new_path, strikethrough)
-                if sheet_new_pat:
-                    new_sheets = filter_sheets_by_pattern(new_sheets, sheet_new_pat)
-                    if not new_sheets:
-                        self._log(f"  ⚠ スキップ ({pair.new_name}): 新シートパターン '{sheet_new_pat}' にマッチなし")
-                        skipped.append(pair.old_name)
-                        continue
-                fd = diff_files(
-                    old_sheets, new_sheets, old_path, new_path,
-                    include_strike=strikethrough, config=config,
-                )
-                out_path = os.path.join(out_dir, f"{Path(pair.new_name).stem}_diff.html")
-                Path(out_path).write_text(render(fd), encoding="utf-8")
-                results.append((pair, fd, out_path))
-            except Exception as e:
-                self._log(f"  ⚠ スキップ ({pair.old_name}): {e}")
-                skipped.append(pair.old_name)
-
-        # index_path = os.path.join(out_dir, "★index.html")
-        # Path(index_path).write_text(
-        #     _render_index_html(results, unmatched, old_dir, new_dir), encoding="utf-8",
-        # )
-        index_xlsx_path = os.path.join(out_dir, "★index.xlsx")
-        _write_index_xlsx(results, unmatched, old_dir, new_dir, index_xlsx_path)
-
-        summary_path = resolve_excel_summary_path(
-            excel_summary_opt, _default_dir_summary_path(out_dir)
+        results, skipped = compare_pairs(
+            matched, old_dir, new_dir, out_dir, config,
+            strikethrough=strikethrough,
+            sheet_old=sheet_old_pat, sheet_new=sheet_new_pat,
+            log=self._log,
+        )
+        index_xlsx_path, summary_path = write_outputs(
+            results, unmatched, old_dir, new_dir, out_dir,
+            excel_summary=excel_summary_opt,
+            header_row=header_row,
+            sub_key_cols=config.sub_key_cols,
         )
         if summary_path is not None:
-            from excel_diff.xlsx_diff_renderer import render as render_xlsx
-            all_file_diffs = [fd for _, fd, _ in results]
-            wb = render_xlsx(
-                all_file_diffs, header_row=header_row, sub_key_cols=config.sub_key_cols
-            )
-            _save_workbook_or_raise(wb, summary_path, "集約Excel")
             self._log(f"集約Excel → {summary_path}")
 
         return index_xlsx_path, skipped
@@ -691,7 +631,7 @@ class TabPatterns(tk.Frame):
                 index_path, skipped = val
                 if skipped:
                     for name in skipped:
-                        self._log(f"  ⚠ スキップ: {name}（無効な xlsx）")
+                        self._log(f"  ⚠ スキップ: {name}")
                 self._log(f"比較完了 → {index_path}")
                 if self._compare_open_browser:
                     os.startfile(index_path)
