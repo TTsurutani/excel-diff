@@ -17,6 +17,11 @@ git config core.hooksPath .githooks
 先に uv を入れておく（`winget install astral-sh.uv`）。`setup.bat` は `uv sync` で仮想環境（`.venv`）を pyproject.toml と uv.lock から作り、テストデータも生成する。  
 `git config core.hooksPath .githooks` により、`.py` 変更時に EXE をバックグラウンド自動ビルドする `post-commit` フックが有効になる（`.githooks/` 配下でバージョン管理）。
 
+自動ビルドは同時に1本しか走らない（並行ビルドで EXE が壊れるのを防ぐため）。
+- ビルド中に次のコミットをすると、フックは「別の EXE ビルドが実行中のため、終了後に最新のコミットで再ビルドするよう予約しました」と表示して終わる。実行中のビルドが終わると、最新の状態でもう1回だけビルドする（何回コミットが重なっても追加は1回）
+- ロックは `.git/build.lock`、予約は `.git/build.pending`。30分以上前のロックは異常終了の残骸とみなして次のコミット時に自動で消す
+- `build.bat`・`build_gui.bat` を手で実行するときは、自動ビルドが終わってから（`.git/build.lock` が無いことを確認してから）実行すること。手動ビルドはこのロックを見ないため、重なると EXE が壊れる
+
 ---
 
 ## GUIアプリ
