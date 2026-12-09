@@ -1,17 +1,17 @@
 @echo off
-chcp 65001 > nul
+rem Keep this file ASCII only: Japanese text makes cmd.exe misread lines (Issue #34)
 echo ====================================
-echo excel-diff EXEビルド
+echo excel-diff EXE build
 echo ====================================
 
-:: 仮想環境が存在しなければセットアップを案内
+rem If the virtual environment is missing, point to setup.bat
 if not exist ".venv" (
-    echo エラー: 仮想環境が見つかりません。先に setup.bat を実行してください。
+    echo Error: virtual environment not found. Run setup.bat first.
     exit /b 1
 )
 
-:: ビルド
-echo ビルド中...
+rem Build
+echo Building...
 uv run pyinstaller ^
     --onefile ^
     --name excel-diff ^
@@ -20,11 +20,11 @@ uv run pyinstaller ^
 
 echo.
 if exist "dist\excel-diff.exe" (
-    echo ビルド成功: dist\excel-diff.exe
+    echo Build succeeded: dist\excel-diff.exe
     echo.
-    echo 動作確認:
+    echo Try it:
     echo   dist\excel-diff.exe tests\fixtures\basic_old.xlsx tests\fixtures\basic_new.xlsx --open
 ) else (
-    echo ビルド失敗
+    echo Build failed
     exit /b 1
 )
