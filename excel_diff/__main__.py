@@ -33,11 +33,11 @@ from __future__ import annotations
 import argparse
 import os
 import sys
-import tomllib
 import webbrowser
 from pathlib import Path
 from typing import Optional
 
+from excel_diff import profile_store
 from excel_diff.folder_compare import (
     collect_pairs_exact, compare_pairs, diff_stats, write_outputs,
 )
@@ -888,8 +888,7 @@ def _load_profile_file(name: str) -> dict:
     if not path.is_file():
         print(f"エラー: 設定セットが見つかりません: {path}", file=sys.stderr)
         sys.exit(1)
-    with open(path, "rb") as f:
-        return tomllib.load(f)
+    return profile_store.load(path)
 
 
 def _apply_profile(args: argparse.Namespace) -> None:

@@ -1,9 +1,10 @@
 """gui_settings.json の読み書き。"""
 import json
-import tomllib
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
+
+from excel_diff import profile_store
 
 
 _DEFAULT: dict[str, Any] = {
@@ -198,15 +199,9 @@ def set_split_presets(presets: list) -> None:
 
 # ── プロファイル（設定セット）管理 ─────────────────────────────────────────
 
-# 同一性チェック時に除外するパス系フィールド（FileSelectRow を使うフィールド）。
-# 新しいパスフィールドをタブに追加したら、ここにも追記すること。
-_PATH_KEYS: dict[str, set[str]] = {
-    "dir_diff":      {"output_dir", "matchers", "excel_summary"},
-    "pair_build":    {"old_dir", "new_dir", "pairs_file"},
-    "file_diff":     {"old_file", "new_file", "output", "matchers", "excel_summary"},
-    "split":         {"book_file", "output_dir"},
-    "sheet_compare": {"old_file", "new_file", "output_dir"},
-}
+# パス系フィールド（同一性チェックで除外し、profiles/local/ に保存する）は
+# excel_diff.profile_store.PATH_KEYS に定義（CLI と共通）。
+_PATH_KEYS = profile_store.PATH_KEYS
 
 
 # プロファイル名に使えない文字（Windowsのファイル名制約）。
@@ -247,23 +242,41 @@ def _toml_scalar(v: Any) -> str:
 def _write_profile_file(
     path: Path, note: str, created_at: str, snapshot: dict
 ) -> None:
-    """プロファイルを name.toml として書き出す（トップレベル: note/created_at、
-    タブごとに [tab_name] テーブル）。"""
-    lines = [
+    """プロファイルを書き出す。パス系以外は path（profiles/<name>.toml、
+    トップレベル: note/created_at、タブごとに [tab_name] テーブル）へ、
+    パス系は profiles/local/<name>.toml へ書き分ける。"""
+    body, local = profile_store.split_snapshot(snapshot)
+    head = [
         f"note       = {_toml_quote(note)}",
         f"created_at = {_toml_quote(created_at)}",
+        "",
     ]
-    for tab, vals in snapshot.items():
-        lines.append("")
+    path.write_text(_toml_tables(head, body), encoding="utf-8")
+    lp = profile_store.local_path(path)
+    if local:
+        lp.parent.mkdir(parents=True, exist_ok=True)
+        lp.write_text(_toml_tables([], local), encoding="utf-8")
+    else:
+        lp.unlink(missing_ok=True)
+
+
+def _toml_tables(head: list[str], tables: dict) -> str:
+    lines = list(head)
+    for tab, vals in tables.items():
         lines.append(f"[{tab}]")
-        for k, v in vals.items():
-            lines.append(f"{k} = {_toml_scalar(v)}")
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        lines.extend(f"{k} = {_toml_scalar(v)}" for k, v in vals.items())
+        lines.append("")
+    return "\n".join(lines)
+
+
+def _unlink_profile(path: Path) -> None:
+    """本体とローカル上書きの両ファイルを削除する。"""
+    path.unlink(missing_ok=True)
+    profile_store.local_path(path).unlink(missing_ok=True)
 
 
 def _read_profile_file(path: Path) -> dict:
-    with open(path, "rb") as f:
-        raw = tomllib.load(f)
+    raw = profile_store.load(path)
     snapshot = {k: v for k, v in raw.items() if isinstance(v, dict)}
     return {
         "id":         path.stem,
@@ -326,14 +339,12 @@ def update_profile(
         new_path, new_note, existing["created_at"], existing["snapshot"]
     )
     if new_path != old_path:
-        old_path.unlink()
+        _unlink_profile(old_path)
 
 
 def delete_profile(profile_id: str) -> None:
     """指定名（id）のプロファイルを削除する。"""
-    path = _profile_path(profile_id)
-    if path.exists():
-        path.unlink()
+    _unlink_profile(_profile_path(profile_id))
 
 
 def build_identity_snapshot(snapshot: dict) -> dict:
