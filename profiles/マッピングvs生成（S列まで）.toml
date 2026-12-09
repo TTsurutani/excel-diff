@@ -1,0 +1,42 @@
+note       = ""
+created_at = "2026-07-29T15:15:29"
+
+[dir_diff]
+sheet_old = ""
+sheet_new = ""
+include_cols = "B:C,E:S"
+strikethrough = false
+open_browser = true
+diff_mode = "key"
+key_cols = "C"
+sub_key_cols = "B"
+header_row = 5
+excel_summary = true
+
+[pair_build]
+pairing = "pattern"
+pattern_regex = "^(?:移行仕様書_項目マッピング_)?(.+?)(?:_[A-Za-z0-9_]+_\\d{14})?\\.xlsx$"
+
+[file_diff]
+sheet_old = ""
+sheet_new = ""
+include_cols = ""
+strikethrough = false
+open_browser = true
+diff_mode = "lcs"
+key_cols = ""
+
+[split]
+prefix = ""
+suffix = ""
+name_regex = "^([^(（]+)"
+
+[sheet_compare]
+old_sheet = ""
+new_sheet = ""
+include_cols = ""
+strikethrough = false
+open_browser = true
+diff_mode = "key"
+key_cols = "c"
+sub_key_cols = "B"

@@ -26,10 +26,9 @@ tests/index_test/
 *_vs_*/
 gui_settings.json
 
-# 設定セット（ローカルパスを含む個人設定、コミットしない）
-# matchers.json は個人パスを含まない業務ルール（列マッチャー定義）のため追跡対象にする
-profiles/*
-!profiles/matchers.json
+# 設定セットのローカル上書き（個人のローカルパス、コミットしない）
+# profiles/<name>.toml（業務ルール）と matchers.json は追跡対象
+profiles/local/
 
 # OS
 .DS_Store

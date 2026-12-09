@@ -453,6 +453,94 @@ def t_write_index_xlsx_permission_error_is_friendly():
         _unlock_and_remove(path, lock_f)
 
 
+def t_profile_local_overrides_merged():
+    """--profile: profiles/local/<name>.toml のパス系だけが本体にマージされる。
+    本体で excel_summary=false ならローカルの保存先パスで ON にならない。"""
+    name = "__test_local_profile__"
+    body = _profiles_dir() / f"{name}.toml"
+    local = _profiles_dir() / "local" / f"{name}.toml"
+    local.parent.mkdir(exist_ok=True)
+
+    def run(body_summary: str):
+        body.write_text(
+            f'[dir_diff]\ndiff_mode = "key"\nkey_cols = "A"\n'
+            f'excel_summary = {body_summary}\n', encoding="utf-8")
+        args = argparse.Namespace(
+            profile=name, dir=["o", "n"], split=None,
+            old_file=None, new_file=None,
+            output_dir=None, sheet_old=None, sheet_new=None,
+            include_cols=None, matchers=None, strikethrough=False,
+            open=True, diff_mode=None, key_cols=None, sub_key_cols=None,
+            excel_summary=None, header_row=1,
+        )
+        _apply_profile(args)
+        return args
+
+    local.write_text(
+        '[dir_diff]\noutput_dir = "C:/out"\nexcel_summary = "C:/s.xlsx"\n'
+        'key_cols = "Z"\n', encoding="utf-8")
+    try:
+        args = run("true")
+        assert args.output_dir == "C:/out", args.output_dir
+        assert args.excel_summary == "C:/s.xlsx", args.excel_summary
+        assert args.key_cols == "A", "非パス系はローカルで上書きしない"
+        assert run("false").excel_summary is False
+        local.unlink()
+        args = run("true")
+        assert args.output_dir is None and args.excel_summary is True
+    finally:
+        body.unlink(missing_ok=True)
+        local.unlink(missing_ok=True)
+
+
+def t_gui_profile_split_roundtrip():
+    """GUI: 保存で本体/ローカルに書き分け、読み込みで元に戻る。
+    名前変更・削除は両ファイルを扱う。"""
+    import tempfile
+    import tomllib
+    from pathlib import Path
+    from excel_diff_gui import settings
+
+    snap = {
+        "dir_diff": {"output_dir": "C:/out", "matchers": "",
+                     "diff_mode": "key", "key_cols": "A",
+                     "excel_summary": "C:/s.xlsx"},
+        "file_diff": {"old_file": "a.xlsx", "excel_summary": True},
+        "split": {"prefix": "p_"},
+    }
+    orig = settings._profiles_dir
+    with tempfile.TemporaryDirectory() as tmp:
+        d = Path(tmp)
+        settings._profiles_dir = lambda: d
+        try:
+            settings.save_profile("p", "memo", snap)
+            body = tomllib.loads((d / "p.toml").read_text(encoding="utf-8"))
+            local = tomllib.loads(
+                (d / "local" / "p.toml").read_text(encoding="utf-8"))
+            assert body["dir_diff"] == {
+                "diff_mode": "key", "key_cols": "A", "excel_summary": True}
+            assert body["file_diff"] == {"excel_summary": True}
+            assert local == {
+                "dir_diff": {"output_dir": "C:/out", "matchers": "",
+                             "excel_summary": "C:/s.xlsx"},
+                "file_diff": {"old_file": "a.xlsx"},
+            }
+            [p] = settings.get_profiles()
+            assert p["snapshot"] == snap, p["snapshot"]
+
+            settings.update_profile("p", name="q")
+            assert not (d / "p.toml").exists()
+            assert not (d / "local" / "p.toml").exists()
+            [p] = settings.get_profiles()
+            assert p["name"] == "q" and p["snapshot"] == snap
+
+            settings.delete_profile("q")
+            assert not (d / "q.toml").exists()
+            assert not (d / "local" / "q.toml").exists()
+        finally:
+            settings._profiles_dir = orig
+
+
 # ---------------------------------------------------------------------------
 # メイン
 # ---------------------------------------------------------------------------
@@ -484,6 +572,10 @@ if __name__ == "__main__":
         "集約Excel: --profile(dir_diff)で反映",
         t_profile_dir_diff_applies_excel_summary_and_header_row,
     )
+
+    print()
+    _run_test("設定セット: ローカル上書きのマージ", t_profile_local_overrides_merged)
+    _run_test("設定セット: GUI保存の本体/ローカル分割", t_gui_profile_split_roundtrip)
 
     print()
     _run_test(

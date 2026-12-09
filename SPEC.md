@@ -23,6 +23,7 @@ excel_diff/
 ├── __main__.py          CLIエントリポイント
 ├── folder_compare.py    フォルダ比較のコア（ペア比較ループ・★index.xlsx・集約Excel出力。CLI と GUI が共用）
 ├── utils.py             共通ヘルパー（出力フォルダ名生成・xlsx保存・集約Excel指定値の解釈）
+├── profile_store.py     設定セットの本体（profiles/<名前>.toml）とローカル上書き（profiles/local/<名前>.toml）の分割・マージ（CLI と GUI が共用）
 ├── reader.py            Excelファイル読込
 ├── matcher.py           カスタムマッチャー・列フィルタ・DiffConfig定義
 ├── diff_engine.py       差分アルゴリズム（LCS・キーJOIN両モード）
@@ -217,6 +218,10 @@ old側・new側で指定行の値が食い違う場合はold側を優先し、ol
 GUI は「集約Excelを出力」チェック（BooleanVar）＋保存先欄（StringVar）で表現し、
 `excel_diff_gui.settings.summary_to_ui()` / `summary_from_ui()` で上記の値と相互変換する
 （チェックOFF → `false`、ON・空欄 → `true`、ON・パスあり → パス文字列。プロファイルにキーがなければOFF）。
+プロファイル保存時は、本体（`profiles/<名前>.toml`、追跡対象）に `true` / `false` だけを書き、
+保存先パスがあればローカル上書き（`profiles/local/<名前>.toml`、追跡対象外）に `excel_summary = "<パス>"` として書く
+（`profile_store.split_snapshot`）。読み込み時はローカルの値で上書きするが、本体が `false` のときは上書きしない
+（`profile_store.merge`）。マージ後の値は上の表の3種類のままになる。
 実行時のkeyモード前提チェック・出力先決定も同じ関数を通す。
 
 > **設計上の注意:** CLI と GUI の両方から使う設定値は、解釈ロジックを共通関数に置き、GUI 側で
