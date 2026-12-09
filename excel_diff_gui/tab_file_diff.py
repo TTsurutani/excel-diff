@@ -376,19 +376,17 @@ class TabFileDiff(tk.Frame):
         out_path = output or str(Path(new_file).parent / f"{Path(new_file).stem}_diff.html")
         Path(out_path).write_text(render(file_diff), encoding="utf-8")
 
-        from excel_diff.__main__ import (
-            resolve_excel_summary_path, _default_excel_summary_path,
-        )
+        from excel_diff.__main__ import _default_excel_summary_path
+        from excel_diff.utils import resolve_excel_summary_path, save_workbook_or_raise
         summary_path = resolve_excel_summary_path(
             excel_summary, _default_excel_summary_path(new_file)
         )
         if summary_path is not None:
             from excel_diff.xlsx_diff_renderer import render as render_xlsx
-            from excel_diff.__main__ import _save_workbook_or_raise
             wb = render_xlsx(
                 [file_diff], header_row=header_row, sub_key_cols=config.sub_key_cols
             )
-            _save_workbook_or_raise(wb, summary_path, "集約Excel")
+            save_workbook_or_raise(wb, summary_path, "集約Excel")
             self._log(f"集約Excel → {summary_path}")
 
         if file_diff.has_differences:

@@ -732,7 +732,7 @@ CRM自動生成データと手動メンテのExcel原本など、由来の異な
 
 - セル比較は列がマッチャー適用列かどうかに関わらず、**デフォルト処理として空文字列とNoneを常に同一視**し、`_x000D_` の除去・改行コード（CRLF/CR→LF）統一を常に行う（`excel_diff/diff_engine.py:79-90`）。マッチャー（mapping/equivalence）に渡す値もこの正規化を経てから渡される（`_cell_equal`/`_normalize_row_key` 内、`excel_diff/diff_engine.py:95-118, 121-152`）。旧版では「マッチャー未適用列のみ正規化される」実装になっており、`equivalence`（特に `column: "*"`）を使うと `_x000D_` 等の表記ゆれがそのまま差分検出されてしまう不具合があった（[Issue #19](https://github.com/TTsurutani/excel-diff/issues/19) で修正）
 - 読み込み時、末尾が全セルNoneの行は無条件で除去される（`excel_diff/reader.py:86-87`）。設定では制御不可
-- `.xlsx` 以外のファイル、および `~$` で始まるファイル（Excelの一時/ロックファイル）を除外するロジックが `file_pairing.py` / `__main__.py` / `tab_patterns.py` の3箇所に重複実装されている
+- `.xlsx` 以外のファイル、および `~$` で始まるファイル（Excelの一時/ロックファイル）を除外するロジックが `file_pairing.py` / `folder_compare.py` の2箇所に重複実装されている
 - `--sheet-old`/`--sheet-new` の正規表現が複数シートにマッチした場合、常に先頭の1枚のみを採用し、他のマッチシートは警告のみで無条件に無視する（`excel_diff/reader.py:95-114`）
 - シート名が旧新で異なる場合、シート数が同じなら位置で強制ペア（新側の名前を旧側に統一）、異なれば名前一致優先＋残りを出現順で機械的にペアする、という決め打ちロジックがある（`excel_diff/diff_engine.py:441-466`）
 - ペア候補探索のデフォルト類似度閾値が、関数側 `0.6`（`file_pairing.py:57`）とCLI `--threshold` 引数のデフォルト `0.3`（`__main__.py:80-81`）で不一致のままハードコードされている（既知の技術的負債）

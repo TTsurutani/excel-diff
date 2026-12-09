@@ -21,6 +21,8 @@ Excelファイルの差分をHTMLで出力するCLIツール。
 excel_diff/
 ├── __init__.py
 ├── __main__.py          CLIエントリポイント
+├── folder_compare.py    フォルダ比較のコア（ペア比較ループ・★index.xlsx・集約Excel出力。CLI と GUI が共用）
+├── utils.py             共通ヘルパー（出力フォルダ名生成・xlsx保存・集約Excel指定値の解釈）
 ├── reader.py            Excelファイル読込
 ├── matcher.py           カスタムマッチャー・列フィルタ・DiffConfig定義
 ├── diff_engine.py       差分アルゴリズム（LCS・キーJOIN両モード）
@@ -79,8 +81,10 @@ excel-diff.exe --dir <旧フォルダ> <新フォルダ> [オプション]
 「キー」列は正規表現ペアリング使用時のみ値が入る（正規表現の第1キャプチャグループで抽出した値）。それ以外は空欄。  
 差分行数（削除・追加・変更・合計）は**そのファイル内の全シートを合算した値**である。シート別の内訳は各差分HTMLを参照すること。
 
+**ペアごとのエラー処理（CLI・GUI共通、`folder_compare.compare_pairs()`）:** 読み込めないファイル（壊れたxlsx・存在しない等）を含むペア、旧新どちらかのシートパターンに合うシートがないペア、差分計算に失敗したペアは、警告を出してスキップする（差分HTMLを作らず、★index.xlsx・集約Excelにも載らない）。
+
 **保存失敗時のエラーハンドリング:** `★index.xlsx`・`★<タイムスタンプ>_<出力フォルダ名>.xlsx`（後述の集約Excel）の
-保存先が起動中のExcelで開かれていて書き込めない場合、`_save_workbook_or_raise()`
+保存先が起動中のExcelで開かれていて書き込めない場合、`utils.save_workbook_or_raise()`
 ヘルパーがそのブックを自動的に閉じ（`Workbook.Close(SaveChanges=False)`、保存確認なしで
 破棄）、保存を1回だけリトライする（pywin32 の `win32com.client.GetActiveObject
 ("Excel.Application")` でパスの一致するブックを探索）。それでも保存できない場合
@@ -95,9 +99,9 @@ excel-diff.exe --dir <旧フォルダ> <新フォルダ> [オプション]
 挙動があり、生の `\r` はOOXMLのST_Xstring往復仕様上、XMLパーサーが暗黙的に
 `\n` へ正規化してしまうため本来数値文字参照 `&#13;` でエスケープすべきところ
 であり、これがExcel起動時の「修復されたレコード」警告（対象ワークシートXML
-パート内の文字列プロパティ）の原因になる。`_save_workbook_or_raise()` は保存
+パート内の文字列プロパティ）の原因になる。`save_workbook_or_raise()` は保存
 成功後に `_fix_crlf_in_saved_xlsx()` を呼び、保存済みzip内の全 `.xml` パートに
-残る `\r\n`・`\r` を `\n` に正規化してから書き戻す（`_write_index_xlsx()`・
+残る `\r\n`・`\r` を `\n` に正規化してから書き戻す（`folder_compare.write_index_xlsx()`・
 集約Excelの両方の保存経路で共通に適用される）。
 
 同関数はさらに、`<t>` 要素の内容が空白文字（半角空白・タブ・LF）のみ、または
@@ -208,8 +212,8 @@ old側・new側で指定行の値が食い違う場合はold側を優先し、ol
 | `true` / `""`（CLIでのパス省略） | 既定パスに出力（上表） |
 | パス文字列 | そのパスに出力 |
 
-解釈は `__main__.normalize_excel_summary()`、保存先の決定は `resolve_excel_summary_path(値, 既定パス)` に一本化されている
-（既定パスは `_default_excel_summary_path(new_file)` / `_default_dir_summary_path(out_dir)`）。
+解釈は `utils.normalize_excel_summary()`、保存先の決定は `resolve_excel_summary_path(値, 既定パス)` に一本化されている
+（既定パスは `_default_excel_summary_path(new_file)` / `folder_compare.default_dir_summary_path(out_dir)`）。
 GUI は「集約Excelを出力」チェック（BooleanVar）＋保存先欄（StringVar）で表現し、
 `excel_diff_gui.settings.summary_to_ui()` / `summary_from_ui()` で上記の値と相互変換する
 （チェックOFF → `false`、ON・空欄 → `true`、ON・パスあり → パス文字列。プロファイルにキーがなければOFF）。

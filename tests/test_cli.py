@@ -15,9 +15,10 @@ import argparse
 
 from excel_diff.__main__ import (
     _build_parser, _build_config, _apply_profile, _profiles_dir,
-    _save_workbook_or_raise, _write_index_xlsx,
-    normalize_excel_summary, resolve_excel_summary_path,
-    _default_dir_summary_path,
+)
+from excel_diff.folder_compare import write_index_xlsx, default_dir_summary_path
+from excel_diff.utils import (
+    save_workbook_or_raise, normalize_excel_summary, resolve_excel_summary_path,
 )
 
 
@@ -192,7 +193,7 @@ def t_dir_summary_default_name():
     name = "old_vs_new_20261106_120000"
     pat = r"★\d{8}_\d{6}_" + name + r"\.xlsx"
     for d in [f"D:\\work\\{name}", f"D:\\work\\{name}\\"]:
-        p = _default_dir_summary_path(d)
+        p = default_dir_summary_path(d)
         assert os.path.dirname(p).rstrip("\\") == d.rstrip("\\"), p
         assert re.fullmatch(pat, os.path.basename(p)), p
 
@@ -274,7 +275,7 @@ def _locked_temp_xlsx_path():
 def _unlock_and_remove(path, lock_f):
     """ロック解除してファイルを削除する。
 
-    _save_workbook_or_raise() は raise ... from first_error で元の例外を連鎖
+    save_workbook_or_raise() は raise ... from first_error で元の例外を連鎖
     させるため、その中で openpyxl が生成した（クローズに失敗した）ZipFile
     オブジェクトがトレースバック経由で参照され続け、循環参照GCが走るまで
     OSファイルハンドルが解放されないことがある（本番のCLI/GUIではエラー後
@@ -294,7 +295,7 @@ def t_save_workbook_or_raise_fixes_openpyxl_crlf_writing():
     """openpyxl（3.1.5で確認）はセル値中の \\n を保存時に \\r\\n として書き込んで
     しまう既知の挙動があり、生の \\r がXMLに残るとOOXMLの往復仕様上不正で、
     Excel起動時に「修復されたレコード」警告（sheet1.xml内の文字列プロパティ）の
-    原因になる（実運用で発生した不具合の回帰テスト）。_save_workbook_or_raise()
+    原因になる（実運用で発生した不具合の回帰テスト）。save_workbook_or_raise()
     が保存後にこれを正規化し、生のXMLに \\r が残らないことを検証する。"""
     import tempfile
     import xml.etree.ElementTree as ET
@@ -307,7 +308,7 @@ def t_save_workbook_or_raise_fixes_openpyxl_crlf_writing():
     try:
         wb = openpyxl.Workbook()
         wb.active["A1"] = "line1\nline2"  # LFのみ（CRは含めない）でも発生する
-        _save_workbook_or_raise(wb, path, "テスト")
+        save_workbook_or_raise(wb, path, "テスト")
 
         with zipfile.ZipFile(path) as z:
             for name in z.namelist():
@@ -330,7 +331,7 @@ def t_save_workbook_or_raise_adds_xml_space_preserve():
     場合、openpyxl（3.1.5で確認）は xml:space="preserve" を付与しない既知の
     制限があり、Excelが「修復されたレコード」警告を出す原因になる（プレーン
     セル・リッチテキストのrun両方で発生。実運用で発生した不具合の回帰テスト）。
-    _save_workbook_or_raise() が保存後にこれを補完することを検証する。"""
+    save_workbook_or_raise() が保存後にこれを補完することを検証する。"""
     import tempfile
     import xml.etree.ElementTree as ET
     import zipfile
@@ -347,7 +348,7 @@ def t_save_workbook_or_raise_adds_xml_space_preserve():
         ws["A1"] = "\n"  # プレーンセル: 内容が空白(改行)のみ
         font = InlineFont(color="CF222E", strike=True)
         ws["A2"] = CellRichText(["prefix", TextBlock(font, "\n"), "suffix"])
-        _save_workbook_or_raise(wb, path, "テスト")
+        save_workbook_or_raise(wb, path, "テスト")
 
         with zipfile.ZipFile(path) as z:
             data = z.read("xl/worksheets/sheet1.xml")
@@ -378,7 +379,7 @@ def t_save_workbook_or_raise_wraps_permission_error():
         wb = openpyxl.Workbook()
 
         def do_save():
-            _save_workbook_or_raise(wb, path, "テストExcel")
+            save_workbook_or_raise(wb, path, "テストExcel")
 
         assert_raises(PermissionError, do_save)
         try:
@@ -417,7 +418,7 @@ def t_save_workbook_or_raise_closes_open_excel_and_retries():
 
         wb_new = openpyxl.Workbook()
         wb_new.active["A1"] = "new content"
-        _save_workbook_or_raise(wb_new, path, "テストExcel")  # 例外が出ないこと
+        save_workbook_or_raise(wb_new, path, "テストExcel")  # 例外が出ないこと
 
         result = openpyxl.load_workbook(path)
         assert result.active["A1"].value == "new content", (
@@ -434,13 +435,13 @@ def t_save_workbook_or_raise_closes_open_excel_and_retries():
 
 
 def t_write_index_xlsx_permission_error_is_friendly():
-    """_write_index_xlsx() 自体も、保存先が他プロセスで開かれている場合に
+    """write_index_xlsx() 自体も、保存先が他プロセスで開かれている場合に
     分かりやすいメッセージのPermissionErrorを送出する
     （実際の障害: p-pipelineでの ★summary.xlsx 保存失敗と同根の箇所）。"""
     path, lock_f = _locked_temp_xlsx_path()
     try:
         def do_write():
-            _write_index_xlsx([], [], "old_dir", "new_dir", path)
+            write_index_xlsx([], [], "old_dir", "new_dir", path)
 
         assert_raises(PermissionError, do_write)
         try:
@@ -502,7 +503,7 @@ if __name__ == "__main__":
         t_save_workbook_or_raise_closes_open_excel_and_retries,
     )
     _run_test(
-        "保存エラー: _write_index_xlsxも分かりやすく変換",
+        "保存エラー: write_index_xlsxも分かりやすく変換",
         t_write_index_xlsx_permission_error_is_friendly,
     )
 

@@ -352,7 +352,7 @@ def build_identity_snapshot(snapshot: dict) -> dict:
 def summary_to_ui(value: Any) -> tuple[bool, str]:
     """集約Excel指定値 → (出力ON/OFF, 保存先パス)。解釈は CLI と共通の
     normalize_excel_summary に委ねる（キーなし=None=OFF も CLI と同じ）。"""
-    from excel_diff.__main__ import normalize_excel_summary
+    from excel_diff.utils import normalize_excel_summary
     s = normalize_excel_summary(value)
     return (s is not None, s or "")
 
