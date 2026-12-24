@@ -740,6 +740,21 @@ CRM自動生成データと手動メンテのExcel原本など、由来の異な
 
 `profiles/matchers.json` のI,J,K,L列はこの `chain` 記法（numeric → equivalenceフォールバック）を使用している。`numeric` を `"*"` より前に配置する際は、対象列に空欄が入り得るなら必ず `chain` で `equivalence` フォールバックを組み合わせること。設計の背景は [Issue #23](https://github.com/TTsurutani/excel-diff/issues/23) を参照。
 
+**`equivalence` を `chain` で重ねる（[Issue #28](https://github.com/TTsurutani/excel-diff/issues/28)）**: `equivalence` は `values` に含まれる値が old/new のどちらかにあるときだけ判定を引き受け、それ以外は次のマッチャーに回す。このため、表記ゆれの同一視と `"-"`/空欄の同一視を1列に重ねられる。
+
+```json
+{
+  "matchers": [
+    { "type": "chain", "column": "M", "of": [
+        { "type": "equivalence", "values": ["ユーザー ローカル", "ユーザーローカル"] },
+        { "type": "equivalence", "values": ["-", ""] }
+    ] }
+  ]
+}
+```
+
+この例では「ユーザー ローカル」と「ユーザーローカル」、`"-"` と空欄はそれぞれ差分なしになり、「ユーザーローカル」と空欄の間の変化は差分として検出される（セル比較・LCS 行整列とも）。`equivalence` の後ろに別のマッチャーを置くと、集合に無い値はその後ろのマッチャーで判定される（以前は `equivalence` がすべての値を引き受け、後ろの段は使われなかった）。
+
 ---
 
 ## 内部ロジックのハードコード条件（config非経由）

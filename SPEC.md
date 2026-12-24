@@ -729,10 +729,30 @@ excel-diff.exe old.xlsx new.xlsx --include-cols "B:U"
 | `sheet` | 対象シート名（`null` で全シート） |
 | `of` | サブマッチャーの定義配列（1つ以上必須）。各要素は通常のマッチャーエントリと同じ形式だが `column`/`sheet` は不要（chain全体の値を継承する） |
 
-- `ColumnMatcher` は `can_handle(old_val, new_val) -> bool` を持つ（デフォルト `True`）。`numeric` はこれをオーバーライドし、両方が数値変換できる場合のみ `True` を返す。`equivalence`/`mapping` はデフォルトのまま（＝常に何らかの判定を返せる）ため、chain の最終段（フォールバック）に置く運用を想定している
-- どのサブマッチャーも `can_handle` が `False` を返すことはない設計が前提（最後の要素は常に `True` を返すマッチャーにする）。全サブマッチャーが `False` の場合は最後の要素の判定を採用する
+- `ColumnMatcher` は `can_handle(old_val, new_val) -> bool` を持つ（デフォルト `True`）。`numeric` はこれをオーバーライドし、両方が数値変換できる場合のみ `True` を返す。`equivalence` もオーバーライドし、old/new のどちらかが `values` の集合に含まれる場合のみ `True` を返す（issue #28）。`mapping` はデフォルトのまま（＝常に判定を引き受ける）
+- 全サブマッチャーが `False` の場合は最後の要素の判定を採用する。最後の要素が `equivalence` なら、集合外の値は通常の等値比較になる（単体の `equivalence` と同じ結果）
 - `normalize_old`/`normalize_new`（LCS用キー生成）では、相手側の値がまだ分からないため `can_handle(val, val)` で自己判定してサブマッチャーを選ぶ
 - 実運用の `profiles/matchers.json` はI,J,K,L列（最大文字数・小数点以下の桁数・最小値・最大値）で `numeric` → `equivalence`（`"-"`/`""`同一視）の2段chainを使用している。旧実装（`numeric` 単体＋専用 `blank_values` オプション）と本番データ全量で結果が完全一致することを確認済み
+
+#### equivalence を重ねる（issue #28）
+
+`equivalence` は集合に含まれる値のときだけ判定を引き受けるため、別々の値集合を chain で重ねられる。
+
+```json
+{
+  "matchers": [
+    { "type": "chain", "column": "M", "of": [
+        { "type": "equivalence", "values": ["ユーザー ローカル", "ユーザーローカル"] },
+        { "type": "equivalence", "values": ["-", ""] }
+    ] }
+  ]
+}
+```
+
+- 各集合の値同士は差分なし（「ユーザー ローカル」と「ユーザーローカル」、`"-"` と空欄）
+- 別の集合の値の間の変化（例: 「ユーザーローカル」→空欄）は差分あり。`can_handle` は old/new のどちらかが集合に含まれれば `True` なので、1段目の集合の値を含む組は1段目が判定し、相手が集合外なら不一致になる
+- LCS 用の正規化キーは集合ごとに分ける（`(_EQUIV_SENTINEL, frozenset(集合))`）。全集合で共通の目印にすると、別々の集合に属する値が行整列で同一視されてしまう
+- `equivalence` の後ろに別のマッチャーを置くと、集合に無い値はその後ろのマッチャーで判定される（issue #28 以前は `equivalence` がすべての値を引き受け、後ろの段は使われなかった）
 
 ---
 
