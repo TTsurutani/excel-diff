@@ -151,20 +151,30 @@ class EquivalenceMatcher(ColumnMatcher):
         if None in group:
             group.add("")  # 空文字/未入力(None)双方を同一グループとして扱う
         self.group: set[Any] = group
+        # LCS 用の正規化キー。集合ごとに分け、chain 内で重ねた別々の集合の
+        # 値同士（例: 表記ゆれ群と空欄）が同一視されないようにする（issue #28）
+        self._key = (_EQUIV_SENTINEL, frozenset(group))
 
-    def _canon(self, val: Any) -> Any:
-        return _EQUIV_SENTINEL if _blank(val) in self.group else _blank(val)
+    def can_handle(self, old_val: Any, new_val: Any) -> bool:
+        # 集合に含まれる値があるときだけ引き受け、それ以外は chain の次段へ
+        # 回す（issue #28）。normalize 時の can_handle(val, val) とも整合する
+        return _blank(old_val) in self.group or _blank(new_val) in self.group
 
     def matches(self, old_val: Any, new_val: Any) -> bool:
-        return self._canon(old_val) == self._canon(new_val)
+        # 集合の値同士、または集合外の値同士が等しいときに一致。
+        # 目印の文字列と比べないので、セル値がたまたま目印と同じ文字列でも
+        # 集合の値とは同一視しない
+        old_in = _blank(old_val) in self.group
+        new_in = _blank(new_val) in self.group
+        if old_in or new_in:
+            return old_in and new_in
+        return _blank(old_val) == _blank(new_val)
 
     def normalize_old(self, val: Any) -> Any:
-        canon = self._canon(val)
-        return (_EQUIV_SENTINEL, canon) if canon is _EQUIV_SENTINEL else val
+        return self._key if _blank(val) in self.group else val
 
     def normalize_new(self, val: Any) -> Any:
-        canon = self._canon(val)
-        return (_EQUIV_SENTINEL, canon) if canon is _EQUIV_SENTINEL else val
+        return self.normalize_old(val)
 
 
 class NumericMatcher(ColumnMatcher):
@@ -240,8 +250,9 @@ class ChainMatcher(ColumnMatcher):
     合わせられる。
 
     どのサブマッチャーも can_handle() が False を返した場合は、最後の
-    サブマッチャーの判定・正規化をそのまま採用する（フォールバック段は
-    常に can_handle=True となる equivalence 等を置く運用を想定）。
+    サブマッチャーの判定・正規化をそのまま採用する。equivalence は値集合に
+    含まれる値のときだけ can_handle=True となるため（issue #28）、
+    `[equivalence(A群), equivalence(["-", ""])]` のように重ねられる。
     """
 
     def __init__(

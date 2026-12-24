@@ -439,8 +439,23 @@ def t_numeric_matcher_can_handle_false_when_either_non_numeric():
 
 def t_default_can_handle_is_always_true():
     """can_handle をオーバーライドしないマッチャーは常にTrue（後方互換）。"""
-    matcher = EquivalenceMatcher(column_idx=1, sheet=None, values=["-", ""])
+    matcher = MappingMatcher(column_idx=1, sheet=None, pairs=[("旧", "新")])
     assert matcher.can_handle("何でも", "任意の値") is True
+
+
+def t_equivalence_can_handle_only_group_values():
+    """equivalence は old/new のどちらかが値集合に含まれるときだけ True（issue #28）。"""
+    matcher = EquivalenceMatcher(column_idx=1, sheet=None, values=["-", ""])
+    assert matcher.can_handle("-", "別の値") is True
+    assert matcher.can_handle("別の値", None) is True
+    assert matcher.can_handle("何でも", "任意の値") is False
+
+
+def t_equivalence_sentinel_text_not_in_group():
+    """セル値が内部の目印と同じ文字列でも、集合の値とは同一視しない。"""
+    matcher = EquivalenceMatcher(column_idx=1, sheet=None, values=["-", ""])
+    assert not matcher.matches("__excel_diff_equiv__", "-")
+    assert matcher.normalize_old("__excel_diff_equiv__") != matcher.normalize_new("-")
 
 
 # --- ChainMatcher: 複数マッチャーの合成（issue #23、numericの空欄同一視版）---
@@ -555,6 +570,73 @@ def t_load_config_reads_chain_matcher():
         assert matcher.matches("-", None), "JSON経由のchainでblankフォールバックが機能しなかった"
     finally:
         os.unlink(path)
+
+
+# --- ChainMatcher: equivalence を重ねる（issue #28）---
+
+def _variant_then_blank_chain(col_idx=1):
+    """表記ゆれ群の同一視と「-」/空欄の同一視を1列に重ねるchain。"""
+    return ChainMatcher(
+        column_idx=col_idx,
+        sheet=None,
+        sub_matchers=[
+            EquivalenceMatcher(col_idx, None, values=["ユーザー ローカル", "ユーザーローカル"]),
+            EquivalenceMatcher(col_idx, None, values=["-", ""]),
+        ],
+    )
+
+
+def t_chain_equivalence_variants_equal():
+    """chainの1段目の集合の値同士は差分なし。"""
+    result = run_diff(
+        [["名前", "区分"], ["A", "ユーザー ローカル"]],
+        [["名前", "区分"], ["A", "ユーザーローカル"]],
+        matchers=[_variant_then_blank_chain()],
+    )
+    assert not result.has_differences, "1段目の表記ゆれが同一視されなかった"
+
+
+def t_chain_equivalence_second_group_reached():
+    """1段目の集合に無い値は2段目に回り、「-」と空欄が同一視される。"""
+    result = run_diff(
+        [["名前", "区分"], ["A", "-"]],
+        [["名前", "区分"], ["A", None]],
+        matchers=[_variant_then_blank_chain()],
+    )
+    assert not result.has_differences, "2段目の「-」/空欄同一視に処理が回らなかった"
+
+
+def t_chain_equivalence_cross_group_cell_diff():
+    """1段目の集合の値と空欄の間の変化はセル比較で差分になる。"""
+    m = _variant_then_blank_chain()
+    assert not m.matches("ユーザーローカル", None)
+    assert not m.matches(None, "ユーザー ローカル")
+    assert not m.matches("-", "ユーザーローカル")
+
+
+def t_chain_equivalence_cross_group_lcs_diff():
+    """
+    1段目の集合の値と空欄はLCSの行キーでも別物になり、差分として検出される
+    （集合ごとに正規化キーを分けないと EQUAL 行として見逃す）。
+    """
+    result = run_diff(
+        [["No", "区分"], [1, "ユーザー ローカル"]],
+        [["No", "区分"], [1, None]],
+        matchers=[_variant_then_blank_chain()],
+    )
+    assert result.has_differences, "LCS行キーで別集合の値が同一視された"
+    tags = [rd.tag for rd in result.sheet_diffs[0].row_diffs]
+    assert RowTag.EQUAL in tags and RowTag.MODIFY in tags, tags
+
+
+def t_chain_equivalence_outside_both_groups_diff():
+    """どちらの集合にも無い値の変化は差分あり。"""
+    result = run_diff(
+        [["名前", "区分"], ["A", "システム"]],
+        [["名前", "区分"], ["A", "グローバル"]],
+        matchers=[_variant_then_blank_chain()],
+    )
+    assert result.has_differences
 
 
 # --- 行番号の正確性 ---
@@ -1411,6 +1493,13 @@ if __name__ == "__main__":
     _run_test("chain: LCS行キーでblankフォールバック",     t_chain_matcher_lcs_row_key_blank_fallback)
     _run_test("chain: サブマッチャー0件はエラー",          t_chain_matcher_requires_at_least_one_sub_matcher)
     _run_test("chain: JSON設定から読み込める",             t_load_config_reads_chain_matcher)
+    _run_test("can_handle: equivalenceは集合の値の時のみTrue", t_equivalence_can_handle_only_group_values)
+    _run_test("equiv: 目印と同じ文字列は集合外", t_equivalence_sentinel_text_not_in_group)
+    _run_test("chain: equivalence重ね・1段目の表記ゆれ同一視", t_chain_equivalence_variants_equal)
+    _run_test("chain: equivalence重ね・2段目に回る",       t_chain_equivalence_second_group_reached)
+    _run_test("chain: equivalence重ね・別集合はセル差分",   t_chain_equivalence_cross_group_cell_diff)
+    _run_test("chain: equivalence重ね・別集合はLCSでも差分", t_chain_equivalence_cross_group_lcs_diff)
+    _run_test("chain: equivalence重ね・集合外は差分",       t_chain_equivalence_outside_both_groups_diff)
     _run_test("行番号の正確性",                      t_row_numbers)
 
     print()
